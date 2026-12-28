@@ -1,0 +1,38 @@
+# Kontrola před sloučením: nic tajného v gitu a stránka se vykreslí a soubory, na které odkazuje, existují.
+# Po zelených kontrolách PR sloučí workflow automaticke-slouceni.yml.
+name: Kontrola
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kontrola-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tajemstvi:
+    name: Žádná tajemství v gitu
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: gitleaks
+        run: docker run --rm -v "$PWD:/repo" ghcr.io/gitleaks/gitleaks:latest detect --source /repo --no-banner --redact
+
+  web:
+    name: Kontrola webu
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.5'
+          coverage: none
+      - name: Syntaxe, vykreslení stránek a místní odkazy
+        run: python3 .github/kontrola/web.py
