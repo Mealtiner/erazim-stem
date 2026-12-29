@@ -27,7 +27,8 @@ VSECHNY = '--vsechny' in sys.argv
 BEZ_STRANEK = '--bez-stranek' in sys.argv
 KOREN = pathlib.Path(next((a for a in sys.argv[1:] if not a.startswith('--')), '.')).resolve()
 # Složky, jejichž PHP soubory nejsou samostatné stránky.
-NESTRANKY = {'config', 'partials', 'includes', 'inc', 'src', 'vendor', 'node_modules', 'deployment', 'tools', 'docs'}
+NESTRANKY = {'config', 'partials', 'includes', 'inc', 'src', 'vendor', 'node_modules', 'deployment', 'tools', 'docs',
+             'sablony', 'templates'}
 HLASKY = re.compile(r'(<b>)?(Fatal error|Parse error|Warning|Notice|Deprecated)(</b>)?: .* on line ', re.S)
 chyby = []
 
@@ -149,12 +150,13 @@ def vlozene_skripty(stranka, text):
             chyby.append(f'stránka {stranka}: syntaxe vloženého skriptu: {next((l for l in r.stderr.splitlines() if 'Error' in l), r.stderr.strip()[-200:])[:200]}')
 
 
-def cesty_v_datech(stranka, text):
+def cesty_v_datech(stranka, text, vykreslena):
     """Cesty k souborům zapsané v datech stránky (skript z nich skládá odkazy) musí existovat."""
     nalezene = 0
     for cil in set(re.findall(r'["\']((?![a-z]+:|//)[^"\'\s<>{}$+]*/[^"\'\s<>{}$+]*\.(?:pdf|jpe?g|png|webp|csv|docx|xlsx|pptx|mp4))["\']', text, re.I)):
         cesta = urllib.parse.unquote(cil.split('#')[0].split('?')[0])
-        zaklad = (KOREN / stranka).parent if not cesta.startswith('/') else KOREN
+        # Po přesměrování se relativní cesty řídí stránkou, která se opravdu vykreslila.
+        zaklad = (KOREN / vykreslena).parent if not cesta.startswith('/') else KOREN
         nalezene += 1
         if not (zaklad / cesta.lstrip('/')).is_file():
             chyby.append(f'stránka {stranka}: soubor z dat stránky neexistuje: {cesta[:150]}')
@@ -215,7 +217,8 @@ def main():
             text = telo.decode('utf-8', 'replace')
             # Stránky chyb (404.php apod.) smějí vracet svůj stav.
             kod_v_nazvu = re.match(r'(\d{3})\.(php|html)$', pathlib.PurePosixPath(stranka).name)
-            if stav != 200 and not (kod_v_nazvu and stav == int(kod_v_nazvu.group(1))):
+            # 405 = obsluha formuláře, která správně odmítá GET (běží, jen čeká POST).
+            if stav not in (200, 405) and not (kod_v_nazvu and stav == int(kod_v_nazvu.group(1))):
                 chyby.append(f'stránka {stranka}: stav {stav}')
                 continue
             if HLASKY.search(text):
@@ -223,7 +226,8 @@ def main():
             if 'html' not in typ:
                 continue
             vlozene_skripty(stranka, text)
-            v_datech += cesty_v_datech(stranka, text)
+            vykreslena = urllib.parse.unquote(urllib.parse.urlparse(konecna).path).lstrip('/') or stranka
+            v_datech += cesty_v_datech(stranka, text, vykreslena)
             p = Odkazy()
             p.feed(text)
             # Po přesměrování se relativní odkazy řídí cílovou adresou.
@@ -237,11 +241,21 @@ def main():
                 cele = urllib.parse.urljoin(baze, cil).split('#')[0].split('?')[0]
                 if cele not in overene:
                     cesta = urllib.parse.unquote(urllib.parse.urlparse(cele).path).lstrip('/')
-                    kod = nacti(urllib.parse.quote(cele, safe=':/%'))[0]
-                    # Adresy bez přípony obsluhuje na hostingu přepis v .htaccess.
-                    if kod != 200 and cesta and not pathlib.PurePosixPath(cesta).suffix:
-                        if any((KOREN / (cesta.rstrip('/') + x)).is_file() for x in ('.php', '.html')):
+                    # Vestavěný server PHP místo chybějícího souboru vrátí index s kódem 200,
+                    # proto se napřed ověřuje, že cíl opravdu existuje.
+                    cil_na_disku = KOREN / cesta
+                    if cil_na_disku.is_file():
+                        kod = nacti(urllib.parse.quote(cele, safe=':/%'))[0]
+                        if kod == 405:
                             kod = 200
+                    elif cil_na_disku.is_dir() and any((cil_na_disku / x).is_file() for x in ('index.php', 'index.html')):
+                        kod = 200
+                    # Adresy bez přípony obsluhuje na hostingu přepis v .htaccess.
+                    elif cesta and not pathlib.PurePosixPath(cesta).suffix and \
+                            any((KOREN / (cesta.rstrip('/') + x)).is_file() for x in ('.php', '.html')):
+                        kod = 200
+                    else:
+                        kod = 404
                     overene[cele] = kod
                 if overene[cele] != 200:
                     chyby.append(f'stránka {stranka}: odkaz „{cil}“ vede na stav {overene[cele]}')
